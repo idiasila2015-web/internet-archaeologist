@@ -1,0 +1,99 @@
+name: Moteur autonome
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"   # toutes les 6 heures (UTC)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Collecter toutes les sources maintenant (ignorer leur fréquence)"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ["site/**", "archaeologist/**", "config/**", ".github/workflows/**"]
+
+permissions:
+  contents: write     # sauvegarde de la base sur la branche « data »
+  pages: write        # publication du tableau de bord
+  id-token: write
+  models: read        # GitHub Models gratuit (compréhension des besoins)
+
+concurrency:
+  group: engine
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Dépendances
+        run: pip install -r requirements.txt
+
+      - name: Tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Restaurer la base (branche data)
+        run: |
+          mkdir -p data
+          if git ls-remote --exit-code --heads origin data >/dev/null; then
+            git fetch --depth 1 origin data
+            git show origin/data:archaeologist.db.gz | gunzip > data/archaeologist.db
+            echo "Base restaurée : $(du -h data/archaeologist.db | cut -f1)"
+          else
+            echo "Première exécution : base vide"
+          fi
+
+      - name: Exécuter le moteur
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force }}" = "true" ]; then
+            python -m archaeologist.run --force
+          else
+            python -m archaeologist.run
+          fi
+
+      - name: Sauvegarder la base (branche data, un seul commit)
+        run: |
+          gzip -9 -c data/archaeologist.db > /tmp/archaeologist.db.gz
+          mkdir -p /tmp/state && cd /tmp/state
+          cp /tmp/archaeologist.db.gz .
+          printf '# Données du moteur\n\nBase SQLite compressée, remplacée à chaque exécution (historique non conservé).\n' > README.md
+          git init -q -b data
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "État du moteur $(date -u +%FT%TZ)"
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data
+
+      - name: Maintenir le dépôt actif
+        # GitHub suspend les tâches planifiées après 60 jours sans activité : un petit commit tous les 45 jours l'évite.
+        run: |
+          last=$(git log -1 --format=%ct origin/main)
+          if [ $(( $(date +%s) - last )) -gt $(( 45 * 86400 )) ]; then
+            date -u +%FT%TZ > data/HEARTBEAT
+            git add -f data/HEARTBEAT
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Maintien d'activité"
+            git push -q origin HEAD:main
+          fi
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
