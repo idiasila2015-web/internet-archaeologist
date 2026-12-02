@@ -51,7 +51,7 @@ const I18N = {
     why_signals: (n, k) => `${n} message(s) expriment ce besoin, venant de ${k} auteur(s)/source(s) distincts.`,
     col_need: "Besoin", col_sector: "Secteur", col_lang: "Langue", col_date: "Date", col_source: "Source",
     col_solution: "Solution", col_license: "Licence", col_status: "Relié", matched: "relié à un besoin", orphan: "sans besoin relié",
-    col_role: "Rôle", col_freq: "Fréquence", col_docs: "Docs", col_last: "Dernière collecte", col_step: "Étape", col_items: "Éléments", col_error: "Erreur",
+    col_state: "État", col_role: "Rôle", col_freq: "Fréquence", col_docs: "Docs", col_last: "Dernière collecte", col_step: "Étape", col_items: "Éléments", col_error: "Erreur",
     role_needs: "besoins", role_solutions: "solutions", hours: "h", sources_title: "Registre des sources", jobs_title: "Journal des tâches",
     empty: "Aucune donnée pour l'instant : le moteur tourne toutes les 6 heures.", loading: "Chargement…",
     load_error: "Les données ne sont pas encore disponibles.", only_open: "Open source uniquement", via_ai: "besoin reformulé par IA",
@@ -103,7 +103,7 @@ I18N.en = Object.assign({}, I18N.fr, {
   why_shared: "Shared terms", why_best: "Closest solution", why_none: "No close enough solution found in the current corpus.",
   why_signals: (n, k) => `${n} post(s) express this need, from ${k} distinct author(s)/source(s).`,
   col_need: "Need", col_sector: "Sector", col_lang: "Language", col_date: "Date", col_source: "Source", col_solution: "Solution",
-  col_license: "License", col_status: "Linked", matched: "linked to a need", orphan: "no linked need", col_role: "Role",
+  col_license: "License", col_status: "Linked", col_state: "Status", matched: "linked to a need", orphan: "no linked need", col_role: "Role",
   col_freq: "Frequency", col_docs: "Docs", col_last: "Last collected", col_step: "Step", col_items: "Items", col_error: "Error",
   role_needs: "needs", role_solutions: "solutions", sources_title: "Source registry", jobs_title: "Job log",
   empty: "No data yet: the engine runs every 6 hours.", loading: "Loading…", load_error: "Data is not available yet.",
@@ -140,7 +140,7 @@ I18N.es = Object.assign({}, I18N.en, {
   test: "Prueba comercial mínima", back: "← Volver", persona: "Afecta a", first_seen: "Primera detección", verified: "Verificada el", theme: "Tema",
   empty: "Aún no hay datos: el motor se ejecuta cada 6 horas.", loading: "Cargando…", load_error: "Los datos aún no están disponibles.",
   only_open: "Solo open source", col_need: "Necesidad", col_sector: "Sector", col_lang: "Idioma", col_date: "Fecha", col_source: "Fuente",
-  col_solution: "Solución", col_license: "Licencia", col_status: "Vinculada", matched: "vinculada a una necesidad", orphan: "sin necesidad vinculada",
+  col_state: "Estado", col_solution: "Solución", col_license: "Licencia", col_status: "Vinculada", matched: "vinculada a una necesidad", orphan: "sin necesidad vinculada",
   sources_title: "Registro de fuentes", jobs_title: "Registro de tareas",
 });
 
@@ -164,7 +164,7 @@ I18N.ar = Object.assign({}, I18N.en, {
   persona: "المعنيون", first_seen: "أول اكتشاف", verified: "تاريخ التحقق", theme: "الموضوع",
   empty: "لا توجد بيانات بعد: يعمل المحرك كل 6 ساعات.", loading: "جارٍ التحميل…", load_error: "البيانات غير متاحة بعد.",
   only_open: "مفتوح المصدر فقط", col_need: "الاحتياج", col_sector: "القطاع", col_lang: "اللغة", col_date: "التاريخ", col_source: "المصدر",
-  col_solution: "الحل", col_license: "الرخصة", col_status: "مرتبط", matched: "مرتبط باحتياج", orphan: "بلا احتياج مرتبط",
+  col_state: "الحالة", col_solution: "الحل", col_license: "الرخصة", col_status: "مرتبط", matched: "مرتبط باحتياج", orphan: "بلا احتياج مرتبط",
   sources_title: "سجل المصادر", jobs_title: "سجل المهام",
 });
 
@@ -395,7 +395,7 @@ async function viewEngine() {
   return [header("engine_title", "engine_lead"),
     h("h2", null, t("sources_title")),
     h("div", { class: "panel tablewrap" }, h("table", null,
-      h("thead", null, h("tr", null, ["col_source", "col_role", "col_freq", "col_docs", "col_last", "col_status"].map((k) => h("th", null, t(k))))),
+      h("thead", null, h("tr", null, ["col_source", "col_role", "col_freq", "col_docs", "col_last", "col_state"].map((k) => h("th", null, t(k))))),
       h("tbody", null, eng.sources.map((s) => h("tr", null,
         h("td", null, ext(s.url, s.name), h("div", { class: "muted" }, s.terms || "")),
         h("td", null, t("role_" + s.role)), h("td", null, `${s.frequency_hours} ${t("hours")}`),
@@ -403,7 +403,7 @@ async function viewEngine() {
         h("td", { class: s.last_status === "ok" ? "ok" : "err" }, s.last_status || "—", s.last_error ? h("div", { class: "muted" }, s.last_error) : null)))))),
     h("h2", null, t("jobs_title")),
     h("div", { class: "panel tablewrap" }, h("table", null,
-      h("thead", null, h("tr", null, ["col_date", "col_step", "col_status", "col_items", "col_error"].map((k) => h("th", null, t(k))))),
+      h("thead", null, h("tr", null, ["col_date", "col_step", "col_state", "col_items", "col_error"].map((k) => h("th", null, t(k))))),
       h("tbody", null, eng.jobs.map((j) => h("tr", null,
         h("td", null, fmtDateTime(j.started_at)), h("td", null, j.step),
         h("td", { class: j.status === "ok" ? "ok" : "err" }, j.status), h("td", null, num(j.items)),

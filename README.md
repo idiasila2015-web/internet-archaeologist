@@ -99,6 +99,8 @@ Variables : `GITHUB_TOKEN` (API GitHub + GitHub Models), `IA_DISABLED=1` (règle
 - Sources surtout anglophones et orientées technologie ; la détection multilingue est prête, d'autres sources doivent être ajoutées pour couvrir d'autres pays.
 - Rapprochement lexical (TF-IDF) ; l'IA normalise les besoins pour compenser. Un modèle d'embeddings multilingue (multilingual-e5-small) est l'étape suivante.
 - Les quotas gratuits peuvent changer : le moteur continue en mode dégradé (règles) si GitHub Models ne répond plus.
+  **État au 02/12/2026 : GitHub Models ne répond plus (réponse « OK » vide, en local comme dans Actions) → le moteur tourne en mode règles.**
+  Le journal du passage (étape `understand`) indique si le service revient.
 - Seuls des entretiens ou des ventes test prouvent qu'un client paiera.
 
 ## Feuille de route
