@@ -11,13 +11,17 @@ from collections import Counter, defaultdict
 
 from . import SCORING_VERSION
 from .db import now_iso
+from .semantic import CLUSTER_SIM, SOLUTION_FULL, SOLUTION_SIM
 from .text import SECTOR_WEIGHT
 
 NEED_WINDOW_DAYS = 120
 SOLUTION_WINDOW_DAYS = 400
-CLUSTER_THRESHOLD = 0.25
-SOLUTION_THRESHOLD = 0.18
-STRONG_SOLUTION = 0.25
+CLUSTER_THRESHOLD = 0.25      # mode lexical (TF-IDF)
+SOLUTION_THRESHOLD = 0.18     # mode lexical
+SOLUTION_FULL_LEXICAL = 0.45  # mode lexical : correspondance très forte
+LEXICAL_GUARD = 0.20          # mode sémantique : similarité lexicale minimale besoin ↔ solution
+CLUSTER_LEXICAL_GUARD = 0.08  # mode sémantique : au moins un terme significatif commun avec le fondateur
+STRONG_STRENGTH = 0.4
 MAX_SOLUTIONS = 5
 MAX_EVIDENCE = 8
 
@@ -74,8 +78,9 @@ def judge(sigs, sols, reliability, now):
     clarity = sum(s["clarity"] for s in sigs) / freq
     independent = len({(s["source_id"], (s["author"] or f"doc{s['document_id']}").lower()) for s in sigs})
     distinct_sources = len({s["source_id"] for s in sigs})
-    best = max((x["sim"] for x in sols), default=0.0)
-    strong = sum(1 for x in sols if x["sim"] >= STRONG_SOLUTION)
+    # « strength » : force de correspondance normalisée 0–1, identique en mode lexical et sémantique.
+    best = max((x["strength"] for x in sols), default=0.0)
+    strong = sum(1 for x in sols if x["strength"] >= STRONG_STRENGTH)
     money = sum(s["money"] for s in sigs) / freq
     sector_w = sum(SECTOR_WEIGHT.get(s["sector"], 0.4) for s in sigs) / freq
     hard = any(s["hard"] for s in sigs)
@@ -89,7 +94,8 @@ def judge(sigs, sols, reliability, now):
         "need_intensity": 20 * (0.4 * min(freq / 5, 1) + 0.35 * severity + 0.25 * clarity),
         "independent_signals": 15 * (0.7 * min((independent - 1) / 3, 1) + 0.3 * min(distinct_sources - 1, 1)),
         # Ne rien trouver dans notre corpus est une preuve faible : plafonné à 60 % du critère.
-        "no_satisfying_solution": 9.0 if not sols else 15 * max(0.0, 1 - best / 0.6),
+        # Une correspondance faible laisse jusqu'à 12 points ; une très forte, 0.
+        "no_satisfying_solution": 9.0 if not sols else 12 * (1 - best),
         "economic_potential": 15 * (0.55 * money + 0.45 * sector_w),
         "low_competition": 6.0 if not sols else max(0.0, 10 - 2.5 * strong),
         "feasibility": 5.0 if hard else 9.0 if any(x["open_source"] for x in sols) else 7.0,
@@ -140,6 +146,92 @@ TEST_BY_KIND = {
 }
 
 
+# ---------------------------------------------------------------- regroupement
+
+def _new_cluster(s):
+    return {"members": [s], "sum": dict(s["vec"]), "centroid": dict(s["vec"])}
+
+
+def _add_lexical(c, s):
+    c["members"].append(s)
+    for t, x in s["vec"].items():
+        c["sum"][t] = c["sum"].get(t, 0.0) + x
+    c["centroid"] = normalized(c["sum"])
+
+
+def cluster_lexical(sigs):
+    """Regroupement glouton TF-IDF (mode de secours)."""
+    clusters = []
+    term_clusters = defaultdict(set)  # index inversé : terme -> clusters qui le contiennent
+    for s in sigs:
+        if not s["vec"]:
+            continue
+        candidates = set()
+        for t in s["vec"]:
+            candidates |= term_clusters[t]
+        best, best_sim = None, CLUSTER_THRESHOLD
+        for ci in sorted(candidates):
+            sim = cosine(s["vec"], clusters[ci]["centroid"])
+            if sim > best_sim or (best is None and sim >= best_sim):
+                best, best_sim = ci, sim
+        if best is None:
+            clusters.append(_new_cluster(s))
+            best = len(clusters) - 1
+        else:
+            _add_lexical(clusters[best], s)
+        for t in s["vec"]:
+            term_clusters[t].add(best)
+    return clusters
+
+
+def cluster_semantic(sigs):
+    """Regroupement « leader » sur les vecteurs e5.
+
+    Chaque besoin est comparé au message fondateur du groupe (pas à la moyenne : une moyenne de besoins
+    devient un « besoin générique » qui avale tout). Il faut aussi au moins un terme commun.
+    """
+    import numpy as np
+    clusters = []
+    if not sigs:
+        return clusters
+    seeds = np.zeros((len(sigs), len(sigs[0]["emb"])), dtype=np.float32)
+    k = 0
+    for s in sigs:
+        e = s["emb"]
+        best = None
+        if k:
+            sims = seeds[:k] @ e
+            for i in np.argsort(-sims)[:5]:
+                if sims[i] < CLUSTER_SIM:
+                    break
+                if cosine(s["vec"], clusters[i]["members"][0]["vec"]) >= CLUSTER_LEXICAL_GUARD:
+                    best = int(i)
+                    break
+        if best is None:
+            clusters.append(_new_cluster(s))
+            seeds[k] = e
+            k += 1
+        else:
+            _add_lexical(clusters[best], s)
+    for i, c in enumerate(clusters):
+        mean = np.mean([m["emb"] for m in c["members"]], axis=0)
+        c["sem"] = mean / (np.linalg.norm(mean) or 1.0)
+    return clusters
+
+
+def semantic_vectors(conn, sigs, sols):
+    """Vecteurs e5 si disponibles pour ≥ 80 % des besoins ; sinon None (mode lexical)."""
+    if not sigs:
+        return None
+    try:
+        from .semantic import load_vectors
+        vecs = load_vectors(conn, [s["document_id"] for s in sigs] + [x["document_id"] for x in sols])
+    except ImportError:  # numpy absent : hébergement minimal, mode lexical
+        return None
+    covered = sum(1 for s in sigs if s["document_id"] in vecs)
+    return vecs if covered >= 0.8 * len(sigs) else None
+
+
 # ---------------------------------------------------------------- découverte
 
 def discover(conn, now=None):
@@ -168,31 +260,18 @@ def discover(conn, now=None):
     for x, t in zip(sols, toks_o):
         x["vec"] = vectorize(t, idf)
 
-    # 1) regroupement glouton des besoins similaires (motif récurrent)
-    clusters = []
-    term_clusters = defaultdict(set)  # index inversé : terme -> clusters qui le contiennent
-    for s in sigs:
-        if not s["vec"]:
-            continue
-        candidates = set()
-        for t in s["vec"]:
-            candidates |= term_clusters[t]
-        best, best_sim = None, CLUSTER_THRESHOLD
-        for ci in sorted(candidates):
-            sim = cosine(s["vec"], clusters[ci]["centroid"])
-            if sim >= best_sim + 1e-12 or (best is None and sim >= best_sim):
-                best, best_sim = ci, sim
-        if best is None:
-            clusters.append({"members": [s], "sum": dict(s["vec"]), "centroid": dict(s["vec"])})
-            best = len(clusters) - 1
-        else:
-            c = clusters[best]
-            c["members"].append(s)
-            for t, x in s["vec"].items():
-                c["sum"][t] = c["sum"].get(t, 0.0) + x
-            c["centroid"] = normalized(c["sum"])
-        for t in s["vec"]:
-            term_clusters[t].add(best)
+    # Mode sémantique (e5) si au moins 80 % des besoins ont un vecteur ; sinon mode lexical (TF-IDF).
+    emb = semantic_vectors(conn, sigs, sols)
+    mode = "semantic" if emb is not None else "lexical"
+    if emb is not None:
+        sigs = [s for s in sigs if s["document_id"] in emb]
+        for s in sigs:
+            s["emb"] = emb[s["document_id"]]
+        for x in sols:
+            x["emb"] = emb.get(x["document_id"])
+        clusters = cluster_semantic(sigs)
+    else:
+        clusters = cluster_lexical(sigs)
 
     term_solutions = defaultdict(set)
     for i, x in enumerate(sols):
@@ -216,12 +295,22 @@ def discover(conn, now=None):
             cand |= term_solutions[t]
         for i in sorted(cand):
             x = sols[i]
-            sim = cosine(centroid, x["vec"])
-            if sim >= SOLUTION_THRESHOLD:
-                terms = shared_terms(centroid, x["vec"])
-                if len(terms) >= 2:
-                    matches.append(dict(x, sim=round(sim, 3), shared=terms))
-        matches.sort(key=lambda m: (-m["sim"], m["id"]))
+            lex = cosine(centroid, x["vec"])
+            terms = shared_terms(centroid, x["vec"])
+            if mode == "semantic":
+                if x.get("emb") is None or lex < LEXICAL_GUARD or not terms:
+                    continue
+                sim = float(c["sem"] @ x["emb"])
+                if sim < SOLUTION_SIM:
+                    continue
+                strength = (sim - SOLUTION_SIM) / (SOLUTION_FULL - SOLUTION_SIM)
+            else:
+                if lex < SOLUTION_THRESHOLD or len(terms) < 2:
+                    continue
+                sim = lex
+                strength = (lex - SOLUTION_THRESHOLD) / (SOLUTION_FULL_LEXICAL - SOLUTION_THRESHOLD)
+            matches.append(dict(x, sim=round(sim, 3), strength=round(max(0.0, min(1.0, strength)), 3), shared=terms))
+        matches.sort(key=lambda m: (-m["strength"], m["id"]))
         matches = matches[:MAX_SOLUTIONS]
 
         score, breakdown, confidence, risks, meta = judge(members, matches, reliability, now)
@@ -233,14 +322,17 @@ def discover(conn, now=None):
             continue
 
         kind = classify(members, matches)
-        rep = max(members, key=lambda s: (cosine(s["vec"], centroid), -s["id"]))
+        if mode == "semantic":
+            rep = max(members, key=lambda s: (float(c["sem"] @ s["emb"]), -s["id"]))
+        else:
+            rep = max(members, key=lambda s: (cosine(s["vec"], centroid), -s["id"]))
         theme = [t for t, _ in sorted(centroid.items(), key=lambda kv: (-kv[1], kv[0]))[:5]]
         oid = hashlib.sha1(f"opp:{seed['document_id']}".encode()).hexdigest()[:12]
         first_seen = history.get(oid, {}).get("first_seen") or stamp
         sectors = sorted({s["sector"] for s in members})
         explanation = {
             "kind": kind, "theme": theme, "signals": len(members),
-            "persona": rep["persona"], "method": rep["method"] or "rules",
+            "persona": rep["persona"], "method": rep["method"] or "rules", "match_mode": mode,
             "independent": meta["independent"], "sources": meta["sources"],
             "best_solution": matches[0]["name"] if matches else None,
             "best_sim": meta["best_sim"],

@@ -1,0 +1,4 @@
+# Analyse sémantique (facultative). torch doit être installé AVANT, en version CPU :
+#   pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+# Sans ces paquets, le moteur fonctionne en mode règles (TF-IDF).
+sentence-transformers==6.3.0

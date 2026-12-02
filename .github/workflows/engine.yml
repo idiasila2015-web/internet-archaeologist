@@ -11,7 +11,7 @@ on:
         default: false
   push:
     branches: [main]
-    paths: ["site/**", "archaeologist/**", "config/**", ".github/workflows/**"]
+    paths: ["site/**", "archaeologist/**", "config/**", ".github/workflows/**", "requirements*.txt"]
 
 permissions:
   contents: write     # sauvegarde de la base sur la branche « data »
@@ -39,9 +39,23 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: requirements*.txt
 
       - name: Dépendances
         run: pip install -r requirements.txt
+
+      - name: Analyse sémantique e5 (facultative, CPU)
+        # En cas d'échec, le moteur continue en mode règles : l'exécution n'est jamais bloquée.
+        continue-on-error: true
+        run: |
+          pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-semantic.txt
+
+      - name: Cache du modèle e5
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-multilingual-e5-small-v1
 
       - name: Tests
         run: python -m unittest discover -s tests -v

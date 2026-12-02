@@ -146,5 +146,91 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("RuntimeError", row["error"])
 
 
+try:
+    import numpy as np
+except ImportError:  # hébergement minimal : seuls les tests du mode règles tournent
+    np = None
+
+
+class FakeEncoder:
+    """Encodeur déterministe imitant l'échelle e5 : similarités tassées vers 0,8, plus fortes à thème égal."""
+    TOPICS = {"inventory": 3, "stock": 3, "shopify": 3, "recipe": 4, "cooking": 4, "notes": 5, "crm": 6, "blog": 7}
+    NEEDY = ("is there", "looking for", "how do you", "recommend", "existe", "busco", "wish", "alternative")
+
+    def encode(self, texts, normalize_embeddings=True, batch_size=64):
+        out = []
+        for t in texts:
+            low = t.lower()
+            v = np.zeros(10, dtype=np.float32)
+            v[0] = 1.0                                   # composante commune (anisotropie de e5)
+            if any(k in low for k in self.NEEDY) or "need" in low or "?" in low:
+                v[1] = 0.35                              # « demande »
+            else:
+                v[2] = 0.35                              # « discussion »
+            topics = {i for w, i in self.TOPICS.items() if w in low}
+            for i in topics or {8}:
+                v[i] = 0.30 / len(topics or {8})
+            out.append(v / np.linalg.norm(v))
+        return np.array(out)
+
+
+@unittest.skipIf(np is None, "numpy absent")
+class SemanticTests(unittest.TestCase):
+    def semantic_db(self):
+        from archaeologist.semantic import Semantic, embed_pending
+        conn = db.connect(":memory:")
+        db.sync_sources(conn, SOURCES)
+        conn2 = fixture_db()  # mêmes documents, puis réanalyse sémantique
+        for r in conn2.execute("SELECT * FROM documents"):
+            conn.execute(
+                "INSERT INTO documents(id, source_id, url, link, title, excerpt, author, published_at, collected_at,"
+                " fingerprint, popularity, license, open_source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (r["id"], r["source_id"], r["url"], r["link"], r["title"], r["excerpt"], r["author"], r["published_at"],
+                 r["collected_at"], r["fingerprint"], r["popularity"], r["license"], r["open_source"]))
+        conn.commit()
+        sem = Semantic(FakeEncoder(), name="fake-e5")
+        self.assertEqual(embed_pending(conn, sem), conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+        self.assertEqual(embed_pending(conn, sem), 0)  # deuxième passage : rien à recalculer
+        analyze_pending(conn)
+        return conn
+
+    def test_semantic_need_filter_and_method(self):
+        conn = self.semantic_db()
+        rows = conn.execute("SELECT d.title, s.method FROM signals s JOIN documents d ON d.id = s.document_id").fetchall()
+        titles = [r[0].lower() for r in rows]
+        self.assertFalse(any("sci-fi" in t_ or "hiring" in t_ for t_ in titles))
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(r[1] == "semantic" for r in rows))
+
+    def test_semantic_discovery(self):
+        conn = self.semantic_db()
+        discover.discover(conn, NOW)
+        o = conn.execute("SELECT * FROM opportunities ORDER BY score DESC").fetchone()
+        self.assertEqual(o["signal_count"], 3)
+        self.assertEqual(json.loads(o["explanation"])["match_mode"], "semantic")
+        sols = conn.execute(
+            "SELECT so.name FROM relations r JOIN solutions so ON so.id = r.to_id WHERE r.kind='addressed_by'").fetchall()
+        self.assertEqual([s[0] for s in sols], ["stocksync"])
+
+    def test_reanalysis_when_model_returns(self):
+        from archaeologist.analyze import reanalyze_needs_semantically
+        from archaeologist.semantic import Semantic, embed_pending
+        conn = fixture_db()  # analysé par règles seules
+        self.assertTrue(all(r[0] == "rules" for r in conn.execute("SELECT method FROM signals")))
+        embed_pending(conn, Semantic(FakeEncoder(), name="fake-e5"))
+        self.assertGreater(reanalyze_needs_semantically(conn), 0)
+        analyze_pending(conn)
+        self.assertTrue(all(r[0] == "semantic" for r in conn.execute("SELECT method FROM signals")))
+        self.assertEqual(reanalyze_needs_semantically(conn), 0)  # pas de boucle
+
+    def test_disabled_model_falls_back(self):
+        from archaeologist import semantic
+        os.environ["SEMANTIC_DISABLED"] = "1"
+        try:
+            self.assertIsNone(semantic.load())
+        finally:
+            del os.environ["SEMANTIC_DISABLED"]
+
+
 if __name__ == "__main__":
     unittest.main()

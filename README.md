@@ -11,21 +11,34 @@ Spécification d'origine : *INTERNET ARCHAEOLOGIST — Documentation V1.0 (2 dé
 ## Fonctionnement
 
 ```
-Sources autorisées → collecte → déduplication → langue → besoins / solutions
-   → compréhension IA (optionnelle) → regroupement → rapprochement besoin ↔ solution
-   → notation /100 → preuves → publication (GitHub Pages)
+Sources autorisées → collecte → déduplication → vecteurs de sens e5 → langue → besoins / solutions
+   → regroupement → rapprochement besoin ↔ solution → notation /100 → preuves → publication (GitHub Pages)
 ```
+
+### Analyse sémantique (e5) et mode de secours
+
+Le modèle libre **multilingual-e5-small** (licence MIT, ~470 Mo, 384 dimensions) est téléchargé depuis Hugging Face et exécuté **sur le processeur du runner GitHub Actions** : aucun compte, aucune clé, aucun quota d'appels, aucun coût. Le modèle est mis en cache entre deux passages (`actions/cache`) ; seuls les nouveaux documents sont vectorisés (~25 s pour 1 500 textes).
+
+| Étape | Mode sémantique (e5) | Mode secours (règles) |
+|---|---|---|
+| Détection d'un besoin | motif de règle **confirmé** par e5 (score ≥ 0,01) ou e5 seul très sûr (≥ 0,035) | motifs multilingues uniquement |
+| Regroupement | similarité ≥ 0,89 avec le message fondateur du groupe + au moins un terme commun | TF-IDF ≥ 0,25 |
+| Besoin ↔ solution | similarité ≥ 0,85 **et** similarité lexicale ≥ 0,20 | TF-IDF ≥ 0,18 et 2 termes communs |
+
+Seuils calibrés le 02/12/2026 sur ~1 250 messages réels (`archaeologist/semantic.py`). Le « score besoin » compare chaque message à 8 exemples de demandes et 8 exemples de discussions (en, fr, es).
+
+**Repli automatique** : si l'installation de torch/sentence-transformers échoue, si le modèle ne se télécharge pas ou si moins de 80 % des besoins ont un vecteur, le moteur passe en mode règles sans s'arrêter. Quand e5 revient, les besoins analysés par règles seules sont réévalués automatiquement. Le mode actif est affiché sur le tableau de bord.
 
 | Module (spéc.) | Fichier | Rôle |
 |---|---|---|
 | M01 Source Registry | `config/sources.json` | Sources, type, rôle, fréquence, conditions d'accès, fiabilité |
 | M02 Collector | `archaeologist/collect.py` | API officielles, débit limité, User-Agent identifié, robots.txt pour les flux, collecte incrémentale |
-| M03 Language Engine | `archaeologist/analyze.py` | Détection de langue (reproductible), texte original conservé |
+| M03 Language Engine | `archaeologist/analyze.py`, `semantic.py` | Détection de langue (reproductible), texte original conservé, vecteurs de sens multilingues e5 |
 | M04 Signal Extractor | `archaeologist/analyze.py`, `text.py` | Motifs de besoins en 6 langues (fr, en, es, pt, de, it), secteur, intensité, indice d'argent |
-| M04+ Compréhension IA | `archaeologist/llm.py` | GitHub Models gratuit : reformule chaque besoin (anglais normalisé → rapprochement entre langues), écarte le bruit. Si indisponible, les règles prennent le relais |
+| M04+ Compréhension IA | `archaeologist/llm.py` | GitHub Models gratuit (inactif : service muet depuis le 02/12/2026, essai automatique à chaque passage) |
 | M05 Solution Mapper | `archaeologist/analyze.py` | Show HN, GitHub (open source + licence), Product Hunt |
 | M06 Graph Engine | table `relations` | `similar_to` (besoin ↔ besoin), `addressed_by` (besoin ↔ solution), avec score et termes communs |
-| M07 Pattern Discovery | `archaeologist/discover.py` | Regroupement TF-IDF, 5 motifs : besoin sans solution, solution open source à adapter, décalage géographique/linguistique, connexion intersectorielle, besoin mal servi |
+| M07 Pattern Discovery | `archaeologist/discover.py` | Regroupement sémantique e5 (ou TF-IDF en secours), 5 motifs : besoin sans solution, solution open source à adapter, décalage géographique/linguistique, connexion intersectorielle, besoin mal servi |
 | M08 Opportunity Judge | `discover.judge()` | Score /100 sur les 8 critères pondérés de la spéc. (section 7), confiance séparée |
 | M09 Evidence Engine | table `evidence` | Chaque opportunité renvoie à ses messages sources et solutions ; sans preuve, rien n'est publié |
 | M10 Learning Engine | tables `feedback`, `experiments` | Prévu (phase 4) : schéma prêt, rien d'automatique tant que non testé |
@@ -69,7 +82,8 @@ Même données + même `SCORING_VERSION` = même score (testé). Le score est un
 | Exécution planifiée | GitHub Actions | `.github/workflows/engine.yml`, toutes les 6 h (UTC xx:17) + déclenchement manuel |
 | Base de données | SQLite | Compressée sur la branche `data` (un seul commit écrasé à chaque passage : le dépôt ne grossit pas) |
 | Tableau de bord | GitHub Pages | Site statique `site/` + fichiers JSON générés à chaque passage |
-| Compréhension IA | GitHub Models | Quota gratuit (~150 requêtes/jour) ; 35 requêtes × 15 messages par passage |
+| Analyse sémantique | Runner GitHub Actions (CPU) | e5 exécuté localement sur le runner, modèle en cache ; minutes illimitées (dépôt public) |
+| Compréhension IA | GitHub Models | Inactif actuellement (voir limites) ; ne bloque rien |
 
 Le dépôt est **public** (nécessaire pour les minutes Actions et Pages gratuites) : le code est visible par tous. Aucun secret n'y est stocké, seul le jeton automatique `GITHUB_TOKEN` est utilisé.
 
@@ -86,18 +100,20 @@ Chaque fiche d'opportunité affiche : score détaillé, confiance, explication d
 
 ```bash
 pip install -r requirements.txt
-python -m unittest discover -s tests          # tests hors ligne
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # facultatif : analyse e5
+pip install -r requirements-semantic.txt                              # facultatif : analyse e5
+python -m unittest discover -s tests          # tests hors ligne (encodeur factice pour e5)
 python -m archaeologist.run --force           # collecte + analyse + publication dans site/data
 python -m http.server -d site 8000            # tableau de bord sur http://localhost:8000
 ```
 
-Options : `--no-collect` (réanalyser sans télécharger), `--db`, `--out`, `--sources`.
-Variables : `GITHUB_TOKEN` (API GitHub + GitHub Models), `IA_DISABLED=1` (règles seules), `IA_MODEL`, `IA_REQUESTS_PER_RUN`.
+Options : `--no-collect` (réanalyser sans télécharger), `--no-semantic` (règles seules), `--db`, `--out`, `--sources`.
+Variables : `GITHUB_TOKEN` (API GitHub + GitHub Models), `SEMANTIC_DISABLED=1`, `SEMANTIC_MODEL`, `IA_DISABLED=1`, `IA_MODEL`, `IA_REQUESTS_PER_RUN`.
 
 ## Limites connues (V1)
 
 - Sources surtout anglophones et orientées technologie ; la détection multilingue est prête, d'autres sources doivent être ajoutées pour couvrir d'autres pays.
-- Rapprochement lexical (TF-IDF) ; l'IA normalise les besoins pour compenser. Un modèle d'embeddings multilingue (multilingual-e5-small) est l'étape suivante.
+- e5-small reste un petit modèle : quelques faux besoins (questions d'opinion) passent encore le filtre ; les seuils sont à réajuster quand le corpus grandit.
 - Les quotas gratuits peuvent changer : le moteur continue en mode dégradé (règles) si GitHub Models ne répond plus.
   **État au 02/12/2026 : GitHub Models ne répond plus (réponse « OK » vide, en local comme dans Actions) → le moteur tourne en mode règles.**
   Le journal du passage (étape `understand`) indique si le service revient.
@@ -108,5 +124,5 @@ Variables : `GITHUB_TOKEN` (API GitHub + GitHub Models), `IA_DISABLED=1` (règle
 1. ✅ Fondations : dépôt, base, tableau de bord, déploiement automatique
 2. ✅ Données : collecteur, langue, signaux, déduplication
 3. ✅ Innovation centrale (V1) : graphe, motifs, notation, preuves
-4. ⏳ Autonomie avancée : retours utilisateurs, mesure des faux rapprochements, embeddings
+4. 🔄 Autonomie avancée : ✅ embeddings e5 (v1.1) ; ⏳ retours utilisateurs, mesure des faux rapprochements
 5. ⏳ Commercialisation : comptes, alertes, rapports détaillés (freemium)

@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS evidence (
     role TEXT, url TEXT, title TEXT, excerpt TEXT, date TEXT, source_id TEXT
 );
 
+CREATE TABLE IF NOT EXISTS embeddings (
+    document_id INTEGER PRIMARY KEY, model TEXT, vec BLOB, need_score REAL
+);
+
 CREATE TABLE IF NOT EXISTS patterns (
     id TEXT PRIMARY KEY, description TEXT, method TEXT, version TEXT,
     status TEXT, performance TEXT
@@ -102,6 +106,7 @@ PATTERNS = [
 # Migrations additives : (table, colonne, définition). Appliquées si la colonne manque.
 MIGRATIONS = [
     ("documents", "enriched", "INTEGER DEFAULT 0"),
+    ("documents", "semantic_done", "INTEGER DEFAULT 0"),
     ("signals", "problem", "TEXT"),
     ("signals", "persona", "TEXT"),
     ("signals", "method", "TEXT DEFAULT 'rules'"),

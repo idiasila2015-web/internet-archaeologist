@@ -10,12 +10,13 @@ import json
 import os
 import uuid
 
-from .analyze import analyze_pending
+from .analyze import analyze_pending, reanalyze_needs_semantically
 from .collect import due, run_source
 from .db import Job, connect, now_iso, set_meta, sync_sources
 from .discover import discover
 from .export import export
 from .llm import enrich
+from .semantic import embed_pending, load
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RETENTION_DAYS = 180
@@ -44,6 +45,7 @@ def main(argv=None):
     ap.add_argument("--sources", default=os.path.join(ROOT, "config", "sources.json"))
     ap.add_argument("--force", action="store_true", help="ignorer la fréquence des sources")
     ap.add_argument("--no-collect", action="store_true", help="réanalyser sans rien télécharger")
+    ap.add_argument("--no-semantic", action="store_true", help="mode règles seules (sans e5)")
     args = ap.parse_args(argv)
 
     os.makedirs(os.path.dirname(args.db), exist_ok=True)
@@ -72,6 +74,17 @@ def main(argv=None):
                         (now_iso(), status, count, error, src["id"]))
                     conn.commit()
             print(f"  collecte {src['id']}: {status} (+{count})")
+
+    sem = None if args.no_semantic else load()
+    set_meta(conn, "analysis_mode", {"semantic": sem is not None, "model": sem.name if sem else None})
+    if sem is not None:
+        with Job(conn, run_id, "embed") as job:
+            job.items = embed_pending(conn, sem)
+            print(f"  vecteurs e5 : {job.items} nouveaux documents")
+        with Job(conn, run_id, "reanalyze") as job:
+            job.items = reanalyze_needs_semantically(conn)
+            if job.items:
+                print(f"  {job.items} besoins analysés par règles seules réévalués avec e5")
 
     with Job(conn, run_id, "analyze") as job:
         job.items = analyze_pending(conn)

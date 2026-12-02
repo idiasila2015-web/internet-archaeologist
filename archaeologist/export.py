@@ -74,6 +74,7 @@ def export(conn, out_dir):
     stats = {
         "version": VERSION, "scoring_version": SCORING_VERSION, "generated_at": now_iso(),
         "last_run": get_meta(conn, "last_run"),
+        "analysis_mode": get_meta(conn, "analysis_mode", {"semantic": False, "model": None}),
         "documents": count("SELECT COUNT(*) FROM documents"),
         "signals": count("SELECT COUNT(*) FROM signals"),
         "solutions": count("SELECT COUNT(*) FROM solutions"),
