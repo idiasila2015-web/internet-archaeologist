@@ -57,9 +57,17 @@ def call(posts, token):
     except urllib.error.URLError as e:
         raise Unavailable(str(e.reason)) from e
     try:
-        content = json.loads(raw)["choices"][0]["message"]["content"]
-        return json.loads(content).get("items", [])
-    except (ValueError, KeyError, IndexError, TypeError) as e:
+        content = json.loads(raw)["choices"][0]["message"]["content"] or ""
+        start, end = content.find("{"), content.rfind("}")  # tolère ```json … ``` autour
+        parsed = json.loads(content[start:end + 1])
+        if isinstance(parsed, list):
+            return parsed
+        for key in ("items", "posts", "results"):
+            if isinstance(parsed.get(key), list):
+                return parsed[key]
+        raise KeyError("items")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+        print(f"  IA : réponse inattendue : {raw[:400]!r}")
         raise Unavailable("réponse illisible") from e
 
 
