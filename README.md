@@ -79,9 +79,10 @@ Même données + même `SCORING_VERSION` = même score (testé). Le score est un
 
 | Élément | Service | Détail |
 |---|---|---|
-| Exécution planifiée | GitHub Actions | `.github/workflows/engine.yml`, toutes les 6 h (UTC xx:17) + déclenchement manuel |
+| Exécution planifiée | GitHub Actions | `.github/workflows/engine.yml`, toutes les 6 h (UTC xx:41) + déclenchement manuel ; en pratique GitHub ne lance qu'environ 2 passages par jour, avec retard |
 | Base de données | SQLite | Compressée sur la branche `data` (un seul commit écrasé à chaque passage : le dépôt ne grossit pas) |
 | Tableau de bord | GitHub Pages | Site statique `site/` + fichiers JSON générés à chaque passage |
+| Relais de secours | PC Windows (tâche `InternetArchaeologist_Relais`) | Toutes les 2 h, `outils/relance_si_arrete.ps1` relance le moteur si aucun passage depuis 14 h (PC allumé seulement) ; journal `outils/relance.log`, essai sans relance : `-Essai` |
 | Analyse sémantique | Runner GitHub Actions (CPU) | e5 exécuté localement sur le runner, modèle en cache ; minutes illimitées (dépôt public) |
 | Compréhension IA | GitHub Models | Inactif actuellement (voir limites) ; ne bloque rien |
 

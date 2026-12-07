@@ -5,3 +5,4 @@ data/*.db-*
 data/*.gz
 site/data/
 .venv/
+outils/relance.log
